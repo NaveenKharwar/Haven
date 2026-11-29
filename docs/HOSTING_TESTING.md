@@ -6,7 +6,7 @@ Hosting is an experimental, administrator-only feature. This document records th
 
 | Area | Status | Evidence and limitation |
 | --- | --- | --- |
-| Coolify installation | Partial | Haven installed Coolify 4.7.6 on a clean Linux VM and reached a healthy dashboard, database, and Redis service. The integration now pins 4.7.9 with automatic updates disabled; its API contract is compatible, but a clean 4.7.9 install still needs a live verification run. |
+| Coolify installation | Passed | Haven installed Coolify 4.7.9 on a clean Ubuntu 24.04 ARM64 VM. Setup completed with `AUTOUPDATE=false`, reached a healthy dashboard, PostgreSQL, and Redis service, and verified API endpoint readiness. |
 | Existing Coolify detection | Passed | Running, partial, and absent installations are distinguished; a running installation is shown as connectable and duplicate installation is blocked by the backend. |
 | Interrupted installation recovery | Passed | Haven detected a genuinely interrupted installation and resumed the same pinned installer without deleting existing data. |
 | Static HTML | Passed | A Haven-guided site deployed privately, answered through its loopback-only port, and retained recoverable source. |
@@ -43,7 +43,7 @@ The hosting tests cover:
 - Traefik HTTPS route verification; and
 - rejection of conflicting Coolify automatic DNS.
 
-Run the project checks before merging:
+Run the project checks before merging (or run `./scripts/test-haven.sh fast`):
 
 ```sh
 go vet ./...
@@ -52,6 +52,12 @@ cd web
 npm ci --no-fund --no-audit
 npx tsc --noEmit -p .
 npm run build
+```
+
+To run focused hosting tests only:
+
+```sh
+./scripts/test-haven.sh hosting
 ```
 
 Provider tests use controlled stubs unless a row above explicitly says the behavior was verified live.

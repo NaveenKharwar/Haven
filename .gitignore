@@ -12,6 +12,7 @@ dev-data/
 .hallmark/
 .claude/
 .env
+.env.test.local
 *.tmp
 *.log
 .DS_Store

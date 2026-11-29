@@ -2100,13 +2100,16 @@ func TestCatalogVersionsAndCheckVersionEndpoints(t *testing.T) {
 }
 
 func TestAppUpdateAvailabilityLatestAndSemver(t *testing.T) {
+	docker := &Docker{}
+	if _, err := docker.Version(context.Background()); err != nil {
+		t.Skip("docker daemon not available")
+	}
 	dir := t.TempDir()
 	cat, err := LoadCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 	jobs := NewJobs()
-	docker := &Docker{}
 	m := NewManager(dir, docker, cat, jobs)
 
 	// Jellyfin catalog version is 10.10.7

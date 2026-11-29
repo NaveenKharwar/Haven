@@ -35,7 +35,7 @@ Keep related changes in reviewable commits. Do not include filler, emoji, or too
 
 - Add user-facing changes to `CHANGELOG.md` under `Unreleased`; release maintainers move those notes into a version section before tagging. Describe the effect, not just implementation details.
 - Update the README or other documentation when behavior, setup, security, or user-facing features change.
-- For Go changes, run `go test ./...`. For web changes, run `cd web && npm run build`. Run `bash scripts/test-get.sh` when changing the installer. Add focused tests for behavior and failure cases where appropriate.
+- For Go changes, run `go test ./...` (or `./scripts/test-haven.sh fast` to run all test checks in one step). For web changes, run `cd web && npm run build`. Run `bash scripts/test-get.sh` when changing the installer. Add focused tests for behavior and failure cases where appropriate.
 - Keep role checks on the server, handle failures clearly, and avoid exposing credentials or private server information.
 - Follow existing design tokens, components, responsive layouts, and keyboard accessibility for UI changes.
 
