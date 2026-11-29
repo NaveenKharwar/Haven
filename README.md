@@ -106,8 +106,7 @@ cd web && npm ci && npm run build && cd ..
 ```bash
 go run . --data ./dev-data     # API and built interface on :8484
 cd web && npm run dev           # live-reload interface on :5173
-go test ./...                   # tests, including catalog validation and role checks
-bash scripts/test-get.sh        # tests the one-line installer
+./scripts/test-haven.sh fast    # runs checks: vet, tests, mock installer, tsc
 ./build.sh                      # tests, then builds release/haven-<version>.tar.gz
 ./deploy.sh you@SERVER_IP       # build, copy and install on your server
 ```

@@ -43,7 +43,7 @@ The hosting tests cover:
 - Traefik HTTPS route verification; and
 - rejection of conflicting Coolify automatic DNS.
 
-Run the project checks before merging:
+Run the project checks before merging (or run `./scripts/test-haven.sh fast`):
 
 ```sh
 go vet ./...
@@ -52,6 +52,12 @@ cd web
 npm ci --no-fund --no-audit
 npx tsc --noEmit -p .
 npm run build
+```
+
+To run focused hosting tests only:
+
+```sh
+./scripts/test-haven.sh hosting
 ```
 
 Provider tests use controlled stubs unless a row above explicitly says the behavior was verified live.
