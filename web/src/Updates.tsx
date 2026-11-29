@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Copy, RefreshCw } from 'lucide-react'
-import { api, type AppUpdate, type ImgStatus } from './api'
+import { api, hostingApi, type AppUpdate, type ImgStatus } from './api'
 import { AppIcon, Led, Spinner, StatusLine, cx, toast, usePoll } from './components'
 import { useHaven } from './context'
 import { copyText } from './diagnosis'
 import HavenUpdateCard from './selfupdate'
+import CoolifyUpdateCard from './coolifyupdate'
 
 function ago(iso: string): string {
   if (!iso || iso.startsWith('0001')) return 'never'
@@ -27,6 +28,19 @@ export default function UpdatesPage() {
   const [fast, setFast] = useState(false)
   const { data: self, refresh: refreshSelf } = usePoll(async () => (role === 'admin' ? api.selfUpdate() : null), 60000, [role])
   const havenCard = role === 'admin' && self ? <HavenUpdateCard status={self} onRefresh={refreshSelf} /> : null
+  const { data: coolifyStatus, refresh: refreshCoolify } = usePoll(
+    async () => {
+      if (role !== 'admin') return null
+      try {
+        return await hostingApi.updateStatus()
+      } catch {
+        return null
+      }
+    },
+    60000,
+    [role],
+  )
+  const coolifyCard = role === 'admin' && coolifyStatus ? <CoolifyUpdateCard status={coolifyStatus} onRefresh={refreshCoolify} /> : null
   const { data, refresh } = usePoll(api.updates, fast ? 2500 : 30000, [fast])
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [touched, setTouched] = useState(false)
@@ -71,9 +85,13 @@ export default function UpdatesPage() {
   }
   const check = async () => {
     try {
-      await api.checkUpdates()
+      await Promise.allSettled([
+        api.checkUpdates(),
+        role === 'admin' ? hostingApi.checkUpdate() : Promise.resolve(),
+      ])
       setFast(true)
       refresh()
+      refreshCoolify()
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -86,7 +104,8 @@ export default function UpdatesPage() {
   const sys = data?.system?.supported ? data.system : null
   const sysNeeds = !!sys && (!!sys.dockerNew || sys.upgradable > 0)
   const havenNeeds = !!self?.available
-  const total = withUpdates.length + (havenNeeds ? 1 : 0) + (sysNeeds ? 1 : 0)
+  const coolifyNeeds = !!coolifyStatus?.installed && (coolifyStatus.updateAvailable || coolifyStatus.approvalNeeded)
+  const total = withUpdates.length + (havenNeeds ? 1 : 0) + (sysNeeds ? 1 : 0) + (coolifyNeeds ? 1 : 0)
   const headline = !data ? 'Loading…' : data.checking ? 'Checking for new versions…' : total > 0 ? `${total} thing${total === 1 ? '' : 's'} can be updated.` : data.apps.length ? 'Everything is up to date.' : 'No apps installed yet.'
   const rows = (list: AppUpdate[]) =>
     list.map((a) => <Row key={a.id} a={a} picked={picked.has(a.id)} onPick={() => toggle(a.id)} expanded={open === a.id} onExpand={() => setOpen(open === a.id ? null : a.id)} onUpdate={() => run([a.id])} disabled={updateDisabled} />)
@@ -130,6 +149,7 @@ export default function UpdatesPage() {
       </div>
 
       {havenCard}
+      {coolifyCard}
 
       {data?.lastError && (
         <StatusLine tone="warn" className="plate border-warn px-4 py-3">{data.lastError}</StatusLine>

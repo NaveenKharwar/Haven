@@ -171,6 +171,29 @@ func dockerLoopbackSafe(version string) bool {
 	return err == nil && n >= 28
 }
 
+func (h *Hosting) downloadCoolifyInstaller(ctx context.Context) (string, error) {
+	// The upstream installer also reads its argument to pin the platform image.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://raw.githubusercontent.com/coollabsio/coolify/fb4bf6a3671e423e02e93591cd339b80f008d4f3/scripts/install.sh", nil)
+	resp, err := h.http.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return "", errors.New("Couldn't download the pinned Coolify installer.")
+	}
+	defer resp.Body.Close()
+	path := filepath.Join(h.dir, "coolify-install.sh")
+	content, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(content) > 1<<20 || !strings.HasPrefix(string(content), "#!") {
+		return "", errors.New("The pinned Coolify installer could not be read.")
+	}
+	if err := h.writeFile("coolify-install.sh", content); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func (h *Hosting) installCoolify(ctx context.Context, j *Job, recover bool) error {
 	if h.coolifyInstallation(ctx).Status == "running" {
 		return errors.New("Coolify is already installed and running. Connect it to Haven instead of installing another copy.")
@@ -180,23 +203,8 @@ func (h *Hosting) installCoolify(ctx context.Context, j *Job, recover bool) erro
 			return fmt.Errorf("%s preflight failed. %s", check.Name, check.Info)
 		}
 	}
-	// The upstream installer also reads this argument to pin the platform image.
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://raw.githubusercontent.com/coollabsio/coolify/fb4bf6a3671e423e02e93591cd339b80f008d4f3/scripts/install.sh", nil)
-	resp, err := h.http.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return errors.New("Couldn't download the pinned Coolify installer.")
-	}
-	defer resp.Body.Close()
-	path := filepath.Join(h.dir, "coolify-install.sh")
-	content, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(content) > 1<<20 || !strings.HasPrefix(string(content), "#!") {
-		return errors.New("The pinned Coolify installer could not be read.")
-	}
-	if err := h.writeFile("coolify-install.sh", content); err != nil {
+	path, err := h.downloadCoolifyInstaller(ctx)
+	if err != nil {
 		return err
 	}
 	j.Logf("Running the Coolify %s installer. Keep ports 8000, 6001 and 6002 private.", coolifyHostingVersion)
@@ -205,6 +213,10 @@ func (h *Hosting) installCoolify(ctx context.Context, j *Job, recover bool) erro
 	}
 	if err := hostStream(ctx, j, []string{"AUTOUPDATE=false"}, "bash", path, coolifyHostingVersion); err != nil {
 		return errors.New("The Coolify installer failed. Inspect the install on the server before retrying, or connect it if setup finished.")
+	}
+	if st, _, err := h.load(); err == nil {
+		st.ApprovedCoolifyVersion = coolifyHostingVersion
+		_ = h.save(st)
 	}
 	j.Logf("Finish account setup from the LAN or an SSH port forward, enable the Coolify API, then connect it here.")
 	return nil

@@ -12,10 +12,10 @@ import (
 )
 
 func (s *Server) hostingRoutes(mux *http.ServeMux) {
-	for _, path := range []string{"", "/preflight", "/catalog", "/sites/{id}/status", "/sites/{id}/logs", "/sites/{id}/recovery"} {
+	for _, path := range []string{"", "/preflight", "/catalog", "/update", "/sites/{id}/status", "/sites/{id}/logs", "/sites/{id}/recovery"} {
 		mux.Handle("GET /api/hosting"+path, s.need(RoleAdmin, s.hostingRead))
 	}
-	for _, path := range []string{"/connect", "/discover", "/cloudflare", "/cloudflare/check", "/setup", "/sites", "/sites/{id}/retry",
+	for _, path := range []string{"/connect", "/discover", "/cloudflare", "/cloudflare/check", "/setup", "/update/check", "/update/apply", "/sites", "/sites/{id}/retry",
 		"/disconnect", "/uninstall", "/sites/{id}/preview", "/sites/{id}/publish", "/sites/{id}/unpublish", "/sites/{id}/remove", "/sites/{id}/external"} {
 		mux.Handle("POST /api/hosting"+path, s.need(RoleAdmin, s.hostingWrite))
 	}
@@ -39,7 +39,7 @@ func (s *Server) hostingRead(w http.ResponseWriter, r *http.Request) {
 			Enabled             bool                `json:"enabled"`
 			Version             string              `json:"version"`
 			CoolifyInstallation coolifyInstallation `json:"coolifyInstallation"`
-		}{st, h.enabled, coolifyHostingVersion, h.coolifyInstallation(ctx)})
+		}{st, h.enabled, st.coolifyVersion(), h.coolifyInstallation(ctx)})
 		return
 	}
 	if !h.enabled {
@@ -54,6 +54,9 @@ func (s *Server) hostingRead(w http.ResponseWriter, r *http.Request) {
 		entries, complete := h.catalogEntries(ctx)
 		h.catalogMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "complete": complete})
+	case "GET /api/hosting/update":
+		status, _ := h.checkCoolifyUpdate(ctx, false)
+		writeJSON(w, http.StatusOK, status)
 	default:
 		site := st.site(r.PathValue("id"))
 		if site == nil || site.ServiceID == "" {
@@ -115,6 +118,7 @@ type hostingRequest struct {
 	ProxySafe  bool   `json:"proxySafe"`
 	Phrase     string `json:"phrase"`
 	Revoked    bool   `json:"revoked"`
+	Target     string `json:"target"`
 }
 
 func (s *Server) hostingWrite(w http.ResponseWriter, r *http.Request) {
@@ -213,6 +217,22 @@ func (s *Server) hostingWrite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, config)
+	case "POST /api/hosting/update/check":
+		status, err := h.checkCoolifyUpdate(ctx, true)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	case "POST /api/hosting/update/apply":
+		if !req.Confirm {
+			fail(errors.New("Confirm the Coolify update."))
+			return
+		}
+		target := req.Target
+		startFor("coolify-update", 20*time.Minute, func(ctx context.Context, j *Job) error {
+			return h.applyCoolifyUpdate(ctx, j, st, keys, target)
+		})
 	case "POST /api/hosting/sites":
 		if !req.Confirm || st.Coolify.URL == "" || keys.Coolify == "" {
 			fail(errors.New("Connect Coolify and confirm a private installation first."))
@@ -345,7 +365,7 @@ func (h *Hosting) connect(ctx context.Context, st hostingState, keys hostingSecr
 	if connection.Project != "" && !hostingID.MatchString(connection.Project) {
 		return nil, errors.New("Enter a valid Coolify project UUID.")
 	}
-	c := coolifyClient{connection, req.Token, h.http}
+	c := coolifyClient{connection, req.Token, h.http, st.coolifyVersion()}
 	if discover {
 		version, err := c.version(ctx)
 		if err != nil {

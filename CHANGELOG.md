@@ -4,6 +4,8 @@ Each release's notes come from its section here. Add a `## <version>` section be
 
 ## Unreleased
 
+- Added Coolify update tracking and version approval to the Updates page, allowing administrators to update Coolify or approve existing versions in one click.
+
 ## 0.1.45
 
 - Fixed Static HTML Hosting deployments hanging when pasted HTML contains `$` / `${...}` expressions, `\r\n` line endings, or leading indentation, and improved Hosting deployment job logs with container/readiness diagnostics and fail-fast checks.

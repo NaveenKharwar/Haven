@@ -65,11 +65,19 @@ func (s hostingSite) ingress() hostingIngress {
 }
 
 type hostingState struct {
-	Coolify    hostingConnection `json:"coolify"`
-	Cloudflare hostingCloudflare `json:"cloudflare"`
-	TunnelName string            `json:"tunnelName,omitempty"`
-	TunnelID   string            `json:"tunnelId,omitempty"`
-	Sites      []hostingSite     `json:"sites"`
+	Coolify                hostingConnection `json:"coolify"`
+	Cloudflare             hostingCloudflare `json:"cloudflare"`
+	TunnelName             string            `json:"tunnelName,omitempty"`
+	TunnelID               string            `json:"tunnelId,omitempty"`
+	ApprovedCoolifyVersion string            `json:"approvedCoolifyVersion,omitempty"`
+	Sites                  []hostingSite     `json:"sites"`
+}
+
+func (st hostingState) coolifyVersion() string {
+	if st.ApprovedCoolifyVersion != "" && coolifyVersionAllowed(st.ApprovedCoolifyVersion) {
+		return st.ApprovedCoolifyVersion
+	}
+	return coolifyHostingVersion
 }
 
 type hostingSecrets struct {
@@ -87,24 +95,28 @@ type hostingPreview struct {
 }
 
 type Hosting struct {
-	dir       string
-	docker    *Docker
-	store     *Store
-	jobs      *Jobs
-	http      *http.Client
-	cfBase    string
-	enabled   bool
-	op        sync.Mutex
-	previews  map[string]hostingPreview
-	catalogMu sync.Mutex
-	catalog   []hostingTemplate
+	dir                string
+	docker             *Docker
+	store              *Store
+	jobs               *Jobs
+	http               *http.Client
+	cfBase             string
+	coolifyVersionsURL string
+	enabled            bool
+	op                 sync.Mutex
+	previews           map[string]hostingPreview
+	catalogMu          sync.Mutex
+	catalog            []hostingTemplate
+	coolifyUpdateMu    sync.Mutex
+	coolifyUpdateCheck coolifyUpdateStatus
 }
 
 func newHosting(st *Store, jobs *Jobs, docker *Docker) *Hosting {
 	return &Hosting{
 		dir: filepath.Join(st.dir, "hosting"), docker: docker, store: st, jobs: jobs,
 		http: &http.Client{Timeout: 18 * time.Second, CheckRedirect: noHostingRedirect}, cfBase: cloudflareHostingAPI,
-		enabled: os.Getenv("HAVEN_HOSTING_EXPERIMENTAL") == "1", previews: make(map[string]hostingPreview),
+		coolifyVersionsURL: "https://cdn.coollabs.io/coolify/versions.json",
+		enabled:            os.Getenv("HAVEN_HOSTING_EXPERIMENTAL") == "1", previews: make(map[string]hostingPreview),
 	}
 }
 
@@ -165,7 +177,7 @@ func (h *Hosting) load() (hostingState, hostingSecrets, error) {
 func (h *Hosting) save(st hostingState) error { return h.write("state.json", st) }
 
 func (h *Hosting) coolify(st hostingState, keys hostingSecrets) coolifyClient {
-	return coolifyClient{st.Coolify, keys.Coolify, h.http}
+	return coolifyClient{st.Coolify, keys.Coolify, h.http, st.coolifyVersion()}
 }
 
 func (h *Hosting) cloudflare(st hostingState, keys hostingSecrets) cloudflareHostingClient {
@@ -225,8 +237,9 @@ func (h *Hosting) validatePlan(ctx context.Context, st hostingState, keys hostin
 	if err != nil {
 		return plan, err
 	}
-	if version != coolifyHostingVersion {
-		return plan, errors.New("Publishing requires the supported Coolify version.")
+	expected := st.coolifyVersion()
+	if version != expected {
+		return plan, fmt.Errorf("Coolify is running %s, but Haven is approved for %s. Approve or update Coolify on the Updates page.", version, expected)
 	}
 	_, app, err := c.service(ctx, site)
 	if err != nil {
@@ -309,8 +322,9 @@ func (h *Hosting) installSite(ctx context.Context, j *Job, st hostingState, keys
 	if err != nil {
 		return err
 	}
-	if version != coolifyHostingVersion {
-		return errors.New("Verify the supported Coolify version before installing a website.")
+	expected := st.coolifyVersion()
+	if version != expected {
+		return fmt.Errorf("Coolify is running %s, but Haven is approved for %s. Approve or update Coolify on the Updates page.", version, expected)
 	}
 	dockerVersion, err := h.docker.Version(ctx)
 	if err != nil || !dockerLoopbackSafe(dockerVersion) {
@@ -633,7 +647,8 @@ func (h *Hosting) catalogEntries(ctx context.Context) ([]hostingTemplate, bool) 
 	var upstream map[string]struct {
 		Slogan string `json:"slogan"`
 	}
-	endpoint := "https://raw.githubusercontent.com/coollabsio/coolify/v" + coolifyHostingVersion + "/templates/service-templates.json"
+	st, _, _ := h.load()
+	endpoint := "https://raw.githubusercontent.com/coollabsio/coolify/v" + st.coolifyVersion() + "/templates/service-templates.json"
 	err := hostingJSON(ctx, h.http, "Coolify catalog", http.MethodGet, endpoint, "", nil, &upstream)
 	entries := slices.Collect(maps.Values(hostingTemplates))
 	if err == nil {

@@ -896,3 +896,206 @@ func TestHostingWaitSiteReadyFailsFastAndLogs(t *testing.T) {
 		}
 	})
 }
+
+func TestCoolifySemverHelpers(t *testing.T) {
+	s1, err := parseCoolifySemver("4.7.9")
+	if err != nil || s1.major != 4 || s1.minor != 7 || s1.patch != 9 {
+		t.Fatalf("failed to parse valid semver: %v, %v", s1, err)
+	}
+	s2, err := parseCoolifySemver("v4.7.10")
+	if err != nil || s2.major != 4 || s2.minor != 7 || s2.patch != 10 {
+		t.Fatalf("failed to parse v-prefixed semver: %v, %v", s2, err)
+	}
+	if s2.compare(s1) <= 0 {
+		t.Fatalf("expected %v > %v", s2, s1)
+	}
+	if s1.compare(s2) >= 0 {
+		t.Fatalf("expected %v < %v", s1, s2)
+	}
+	if s1.compare(s1) != 0 {
+		t.Fatalf("expected %v == %v", s1, s1)
+	}
+	for _, bad := range []string{"", "abc", "4", "4.7", "4.7.8.9", "v-1.0.0"} {
+		if _, err := parseCoolifySemver(bad); err == nil {
+			t.Fatalf("expected error for bad semver %q", bad)
+		}
+	}
+	for _, allowed := range []string{"4.7.9", "4.7.10", "4.8.0", "4.99.1"} {
+		if !coolifyVersionAllowed(allowed) {
+			t.Fatalf("expected %q to be allowed", allowed)
+		}
+	}
+	for _, disallowed := range []string{"4.7.8", "4.6.0", "5.0.0", "3.12.0", "bad"} {
+		if coolifyVersionAllowed(disallowed) {
+			t.Fatalf("expected %q to be disallowed", disallowed)
+		}
+	}
+}
+
+func TestCoolifyUpdateStatusCalculations(t *testing.T) {
+	store, err := LoadStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("up to date", func(t *testing.T) {
+		h := newHosting(store, nil, nil)
+		h.coolifyVersionsURL = "https://versions.test/versions.json"
+		st := hostingState{ApprovedCoolifyVersion: "4.7.10", Coolify: hostingConnection{URL: "http://127.0.0.1:8000"}}
+		keys := hostingSecrets{Coolify: "token", CoolifyOrigin: "http://127.0.0.1:8000"}
+		_ = h.save(st)
+		_ = h.write("secrets.json", keys)
+
+		h.http = &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+			if strings.Contains(r.URL.Path, "versions.json") {
+				return 200, map[string]any{"stable": map[string]any{"coolify": map[string]any{"version": "4.7.10"}}}
+			}
+			return 200, "v4.7.10"
+		})}
+
+		status, err := h.checkCoolifyUpdate(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Current != "4.7.10" || status.Approved != "4.7.10" || status.Latest != "4.7.10" {
+			t.Fatalf("unexpected versions: %+v", status)
+		}
+		if status.UpdateAvailable || status.ApprovalNeeded || status.Unsupported {
+			t.Fatalf("expected up to date, got %+v", status)
+		}
+	})
+
+	t.Run("approval needed when Coolify auto-updated", func(t *testing.T) {
+		h := newHosting(store, nil, nil)
+		h.coolifyVersionsURL = "https://versions.test/versions.json"
+		st := hostingState{ApprovedCoolifyVersion: "4.7.9", Coolify: hostingConnection{URL: "http://127.0.0.1:8000"}}
+		keys := hostingSecrets{Coolify: "token", CoolifyOrigin: "http://127.0.0.1:8000"}
+		_ = h.save(st)
+		_ = h.write("secrets.json", keys)
+
+		h.http = &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+			if strings.Contains(r.URL.Path, "versions.json") {
+				return 200, map[string]any{"stable": map[string]any{"coolify": map[string]any{"version": "4.7.10"}}}
+			}
+			return 200, "v4.7.10"
+		})}
+
+		status, err := h.checkCoolifyUpdate(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !status.ApprovalNeeded {
+			t.Fatalf("expected approvalNeeded to be true: %+v", status)
+		}
+		if status.UpdateAvailable {
+			t.Fatalf("expected updateAvailable to be false since current == latest: %+v", status)
+		}
+	})
+
+	t.Run("update available when newer version exists upstream", func(t *testing.T) {
+		h := newHosting(store, nil, nil)
+		h.coolifyVersionsURL = "https://versions.test/versions.json"
+		st := hostingState{ApprovedCoolifyVersion: "4.7.10", Coolify: hostingConnection{URL: "http://127.0.0.1:8000"}}
+		keys := hostingSecrets{Coolify: "token", CoolifyOrigin: "http://127.0.0.1:8000"}
+		_ = h.save(st)
+		_ = h.write("secrets.json", keys)
+
+		h.http = &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+			if strings.Contains(r.URL.Path, "versions.json") {
+				return 200, map[string]any{"stable": map[string]any{"coolify": map[string]any{"version": "4.7.11"}}}
+			}
+			return 200, "v4.7.10"
+		})}
+
+		status, err := h.checkCoolifyUpdate(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !status.UpdateAvailable {
+			t.Fatalf("expected updateAvailable to be true: %+v", status)
+		}
+		if status.ApprovalNeeded {
+			t.Fatalf("expected approvalNeeded to be false: %+v", status)
+		}
+	})
+
+	t.Run("unsupported major release", func(t *testing.T) {
+		h := newHosting(store, nil, nil)
+		h.coolifyVersionsURL = "https://versions.test/versions.json"
+		st := hostingState{ApprovedCoolifyVersion: "4.7.10", Coolify: hostingConnection{URL: "http://127.0.0.1:8000"}}
+		keys := hostingSecrets{Coolify: "token", CoolifyOrigin: "http://127.0.0.1:8000"}
+		_ = h.save(st)
+		_ = h.write("secrets.json", keys)
+
+		h.http = &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+			if strings.Contains(r.URL.Path, "versions.json") {
+				return 200, map[string]any{"stable": map[string]any{"coolify": map[string]any{"version": "5.0.0"}}}
+			}
+			return 200, "v4.7.10"
+		})}
+
+		status, err := h.checkCoolifyUpdate(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !status.Unsupported {
+			t.Fatalf("expected unsupported major release: %+v", status)
+		}
+		if status.UpdateAvailable {
+			t.Fatalf("major version upgrade must not be marked as auto-updatable: %+v", status)
+		}
+	})
+}
+
+func TestCoolifyUpdateApplyApproveOnly(t *testing.T) {
+	store, err := LoadStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHosting(store, nil, nil)
+	st := hostingState{ApprovedCoolifyVersion: "4.7.9", Coolify: hostingConnection{URL: "http://127.0.0.1:8000"}}
+	keys := hostingSecrets{Coolify: "token"}
+	_ = h.save(st)
+	_ = h.write("secrets.json", keys)
+
+	h.http = &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+		return 200, "v4.7.10"
+	})}
+
+	j := &Job{}
+	if err := h.applyCoolifyUpdate(context.Background(), j, st, keys, "4.7.10"); err != nil {
+		t.Fatalf("failed to approve running Coolify: %v", err)
+	}
+
+	loadedSt, _, err := h.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedSt.coolifyVersion() != "4.7.10" || loadedSt.ApprovedCoolifyVersion != "4.7.10" {
+		t.Fatalf("expected approved version to be 4.7.10, got %q", loadedSt.coolifyVersion())
+	}
+	if !strings.Contains(strings.Join(j.lines, "\n"), "Coolify 4.7.10 is approved for Haven") {
+		t.Fatalf("expected approval message in job log, got: %v", j.lines)
+	}
+}
+
+func TestCoolifyUpdateEndpointsRBAC(t *testing.T) {
+	t.Setenv("HAVEN_HOSTING_EXPERIMENTAL", "1")
+	server, clients, _ := roleServer(t)
+
+	for _, tc := range []struct {
+		user, method, route, body string
+		want                      int
+	}{
+		{"mia", http.MethodGet, "/update", "", http.StatusForbidden},
+		{"mia", http.MethodPost, "/update/check", "{}", http.StatusForbidden},
+		{"mia", http.MethodPost, "/update/apply", `{"confirm":true}`, http.StatusForbidden},
+		{"boss", http.MethodGet, "/update", "", http.StatusOK},
+		{"boss", http.MethodPost, "/update/check", "{}", http.StatusOK},
+		{"boss", http.MethodPost, "/update/apply", `{"confirm":false}`, http.StatusBadRequest},
+	} {
+		if got := call(t, clients[tc.user], tc.method, server.URL+"/api/hosting"+tc.route, tc.body); got != tc.want {
+			t.Errorf("%s %s %s: got %d, want %d", tc.user, tc.method, tc.route, got, tc.want)
+		}
+	}
+}

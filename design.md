@@ -21,7 +21,8 @@ Modern-minimal, technical register. Custom theme (not from a catalog).
   selector, then plates. Overview leads with a hairline-gridded meter bank,
   then a board of widget cards. Usage by app and Activity start collapsed.
   The installed-app list lives on Apps.
-- Updates: summary tiles first, then always in the same order: Haven, apps,
+- Updates: summary tiles first, then always in the same order: Haven,
+  Coolify (when Hosting is enabled and Coolify is installed), apps,
   server software. Sections never move to put the urgent one first.
 - Server and Settings: a row of tabs in a well, one section group per tab.
 - Catalog: Catalogue. A category index on the left, grouped rows on the right,
