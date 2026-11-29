@@ -237,7 +237,10 @@ func (h *Hosting) siteCompose(site hostingSite) (string, error) {
 	if err != nil || len(content) == 0 || len(content) > 256<<10 || !utf8.Valid(content) {
 		return "", errors.New("Haven couldn't read the saved static homepage. Create the site again or restore its source file.")
 	}
-	indented := "      " + strings.ReplaceAll(string(content), "\n", "\n      ")
+	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	escaped := strings.ReplaceAll(normalized, "$", "$$")
+	indented := "      " + strings.ReplaceAll(escaped, "\n", "\n      ")
 	return fmt.Sprintf(`services:
   web:
     image: nginx:1.27-alpine
@@ -251,38 +254,109 @@ networks:
   hosting:
 configs:
   homepage:
-    content: |
+    content: |2
 %s
 `, site.PrivatePort, indented), nil
 }
 
+var hostingWaitPoll = 3 * time.Second
+
+func hostingStatusActive(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	return strings.HasPrefix(s, "running") || strings.HasPrefix(s, "starting") ||
+		strings.HasPrefix(s, "restarting") || strings.HasPrefix(s, "in_progress") ||
+		strings.HasPrefix(s, "queued")
+}
+
+func hostingStatusFailed(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	return strings.Contains(s, "failed") || strings.Contains(s, "error")
+}
+
+func hostingStatusStopped(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	return strings.HasPrefix(s, "exited") || strings.HasPrefix(s, "stopped") || strings.HasPrefix(s, "dead")
+}
+
 func (h *Hosting) waitSiteReady(ctx context.Context, j *Job, c coolifyClient, site hostingSite) error {
-	ticker := time.NewTicker(3 * time.Second)
+	interval := hostingWaitPoll
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	last := ""
+	spec := hostingTemplates[site.Template]
+	containerName := spec.Web + "-" + site.ServiceID
+	lastStatus := ""
+	lastCheck := ""
+	sawActive := false
+	logCheck := func(msg string) {
+		if msg != "" && msg != lastCheck {
+			j.Logf("%s", msg)
+			lastCheck = msg
+		}
+	}
 	for {
 		service, app, err := c.service(ctx, site)
-		status := app.Status
-		if status == "" {
-			status = service.Status
-		}
-		if status != "" && status != last {
-			j.Logf("Coolify deployment status: %s", status)
-			last = status
-		}
-		if err == nil {
-			if _, inspectErr := h.inspectSite(ctx, site); inspectErr == nil {
+		if err != nil {
+			logCheck(fmt.Sprintf("Waiting for Coolify service %s: %v", site.ServiceID, err))
+		} else {
+			status := app.Status
+			if status == "" {
+				status = service.Status
+			}
+			if status != "" && status != lastStatus {
+				j.Logf("Coolify deployment status: %s", status)
+				lastStatus = status
+			}
+			if hostingStatusActive(status) {
+				sawActive = true
+			}
+			if hostingStatusFailed(status) {
+				return fmt.Errorf("Coolify reported deployment status %q for service %s. Open Coolify for the deployment logs, then retry in Haven.", status, site.ServiceID)
+			}
+			if sawActive && hostingStatusStopped(status) {
+				return fmt.Errorf("Coolify service %s stopped with status %q before becoming ready. Open Coolify for the deployment logs, then retry in Haven.", site.ServiceID, status)
+			}
+			if _, inspectErr := h.inspectSite(ctx, site); inspectErr != nil {
+				if h.docker != nil {
+					if web, err := h.inspectContainer(ctx, containerName); err == nil && !web.State.Running &&
+						(web.State.Status == "exited" || web.State.Status == "dead") {
+						detail := fmt.Sprintf("Web container %s %s (exit code %d).", containerName, web.State.Status, web.State.ExitCode)
+						if web.State.Error != "" {
+							detail += " " + web.State.Error
+						}
+						logCheck(detail)
+						if sawActive || web.State.ExitCode != 0 {
+							return fmt.Errorf("%s Open Coolify for the deployment logs, then retry in Haven.", detail)
+						}
+					} else {
+						logCheck(fmt.Sprintf("Waiting for web container %s: %v", containerName, inspectErr))
+					}
+				} else {
+					logCheck(fmt.Sprintf("Waiting for web container %s: %v", containerName, inspectErr))
+				}
+			} else {
+				sawActive = true
 				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, site.privateURL(), nil)
-				if resp, requestErr := h.http.Do(req); requestErr == nil {
+				resp, requestErr := h.http.Do(req)
+				if requestErr != nil {
+					logCheck(fmt.Sprintf("Web container %s is running; waiting for %s to respond: %v", containerName, site.privateURL(), requestErr))
+				} else {
 					resp.Body.Close()
 					if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+						j.Logf("Web container %s responded with HTTP %d on %s.", containerName, resp.StatusCode, site.privateURL())
 						return nil
 					}
+					logCheck(fmt.Sprintf("Web container %s returned HTTP %d on %s; waiting for a healthy response.", containerName, resp.StatusCode, site.privateURL()))
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
+			if lastStatus != "" || lastCheck != "" {
+				j.Logf("Deployment timed out (last Coolify status: %q; last check: %s).", lastStatus, lastCheck)
+			}
 			return errors.New("The deployment did not become ready before the job deadline. Open Coolify for the latest logs, then retry in Haven.")
 		case <-ticker.C:
 		}
@@ -296,7 +370,10 @@ type hostingDockerContainer struct {
 		Image  string            `json:"Image"`
 	} `json:"Config"`
 	State struct {
-		Running bool `json:"Running"`
+		Running  bool   `json:"Running"`
+		Status   string `json:"Status"`
+		ExitCode int    `json:"ExitCode"`
+		Error    string `json:"Error"`
 	} `json:"State"`
 	NetworkSettings struct {
 		Ports map[string][]struct {

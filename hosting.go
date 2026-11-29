@@ -355,7 +355,7 @@ func (h *Hosting) installSite(ctx context.Context, j *Job, st hostingState, keys
 	if err := c.action(ctx, *site, "start"); err != nil {
 		return err
 	}
-	j.Logf("Coolify queued the private deployment. Waiting for the web container to become ready.")
+	j.Logf("Coolify queued the private deployment for service %s (private port %d). Waiting for the web container to become ready.", site.ServiceID, site.PrivatePort)
 	site.Deployment = "deploying"
 	if err := h.save(st); err != nil {
 		return err
