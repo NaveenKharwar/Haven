@@ -4,6 +4,8 @@ Each release's notes come from its section here. Add a `## <version>` section be
 
 ## Unreleased
 
+- Fixed "invalid request body" error when clicking "Check now" on the Coolify update card.
+
 ## 0.1.46
 
 - Added Coolify update tracking and version approval to the Updates page, allowing administrators to update Coolify or approve existing versions in one click.

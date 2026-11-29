@@ -1088,10 +1088,10 @@ func TestCoolifyUpdateEndpointsRBAC(t *testing.T) {
 		want                      int
 	}{
 		{"mia", http.MethodGet, "/update", "", http.StatusForbidden},
-		{"mia", http.MethodPost, "/update/check", "{}", http.StatusForbidden},
+		{"mia", http.MethodPost, "/update/check", "", http.StatusForbidden},
 		{"mia", http.MethodPost, "/update/apply", `{"confirm":true}`, http.StatusForbidden},
 		{"boss", http.MethodGet, "/update", "", http.StatusOK},
-		{"boss", http.MethodPost, "/update/check", "{}", http.StatusOK},
+		{"boss", http.MethodPost, "/update/check", "", http.StatusOK},
 		{"boss", http.MethodPost, "/update/apply", `{"confirm":false}`, http.StatusBadRequest},
 	} {
 		if got := call(t, clients[tc.user], tc.method, server.URL+"/api/hosting"+tc.route, tc.body); got != tc.want {

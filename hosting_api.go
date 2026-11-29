@@ -55,7 +55,8 @@ func (s *Server) hostingRead(w http.ResponseWriter, r *http.Request) {
 		h.catalogMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "complete": complete})
 	case "GET /api/hosting/update":
-		status, _ := h.checkCoolifyUpdate(ctx, false)
+		force := r.URL.Query().Get("force") == "1"
+		status, _ := h.checkCoolifyUpdate(ctx, force)
 		writeJSON(w, http.StatusOK, status)
 	default:
 		site := st.site(r.PathValue("id"))
@@ -129,6 +130,13 @@ func (s *Server) hostingWrite(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusServiceUnavailable, "Website hosting is disabled on this server.")
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if r.Pattern == "POST /api/hosting/update/check" {
+		status, _ := h.checkCoolifyUpdate(ctx, true)
+		writeJSON(w, http.StatusOK, status)
+		return
+	}
 	var req hostingRequest
 	if err := readJSON(r, &req); err != nil {
 		jsonError(w, http.StatusBadRequest, err.Error())
@@ -149,8 +157,6 @@ func (s *Server) hostingWrite(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-	defer cancel()
 	startFor := func(action string, deadline time.Duration, fn func(context.Context, *Job) error) {
 		job = h.jobs.Start("hosting", "hosting-"+action, deadline, func(ctx context.Context, j *Job) error {
 			defer h.op.Unlock()
@@ -217,13 +223,6 @@ func (s *Server) hostingWrite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, config)
-	case "POST /api/hosting/update/check":
-		status, err := h.checkCoolifyUpdate(ctx, true)
-		if err != nil {
-			fail(err)
-			return
-		}
-		writeJSON(w, http.StatusOK, status)
 	case "POST /api/hosting/update/apply":
 		if !req.Confirm {
 			fail(errors.New("Confirm the Coolify update."))
