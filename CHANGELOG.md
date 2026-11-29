@@ -4,6 +4,8 @@ Each release's notes come from its section here. Add a `## <version>` section be
 
 ## Unreleased
 
+## 0.1.46
+
 - Added Coolify update tracking and version approval to the Updates page, allowing administrators to update Coolify or approve existing versions in one click.
 
 ## 0.1.45
