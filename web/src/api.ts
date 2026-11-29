@@ -368,6 +368,17 @@ export type HostingCloudflare = HostingState['cloudflare']
 export type HostingTemplate = { id: string; name: string; description: string; guided: boolean }
 export type HostingReview = { id: string; site: string; expiry: string; plan: HostingPublication }
 export type HostingHealth = { deployment?: string; local?: string; route?: string; connector?: string; dns?: string; https?: string; certificate?: string; verified: boolean }
+export type CoolifyUpdateStatus = {
+  installed: boolean
+  current?: string
+  approved?: string
+  latest?: string
+  updateAvailable: boolean
+  approvalNeeded: boolean
+  unsupported?: boolean
+  checked: string
+  error?: string
+}
 type HostingJob = { jobId: string }
 
 export const hostingApi = {
@@ -391,6 +402,9 @@ export const hostingApi = {
   health: (id: string) => request<HostingHealth>('GET', `/api/hosting/sites/${q(id)}/status`),
   logs: (id: string) => request<{ logs: string }>('GET', `/api/hosting/sites/${q(id)}/logs`),
   external: (id: string) => request('POST', `/api/hosting/sites/${q(id)}/external`, { confirm: true }),
+  updateStatus: () => request<CoolifyUpdateStatus>('GET', '/api/hosting/update'),
+  checkUpdate: () => request<CoolifyUpdateStatus>('POST', '/api/hosting/update/check'),
+  applyUpdate: (target: string) => request<HostingJob>('POST', '/api/hosting/update/apply', { confirm: true, target }),
 }
 
 export const api = {

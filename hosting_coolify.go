@@ -15,7 +15,64 @@ import (
 	"strings"
 )
 
-const coolifyHostingVersion = "4.7.9"
+const (
+	coolifyHostingBaseline = "4.7.9"
+	coolifyHostingVersion  = "4.7.10"
+)
+
+type hostingSemver struct {
+	major, minor, patch int
+}
+
+func parseCoolifySemver(v string) (hostingSemver, error) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return hostingSemver{}, fmt.Errorf("invalid semver: %q", v)
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	pat, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
+		return hostingSemver{}, fmt.Errorf("invalid semver: %q", v)
+	}
+	return hostingSemver{maj, min, pat}, nil
+}
+
+func (s hostingSemver) String() string {
+	return fmt.Sprintf("%d.%d.%d", s.major, s.minor, s.patch)
+}
+
+func (s hostingSemver) compare(o hostingSemver) int {
+	if s.major != o.major {
+		if s.major < o.major {
+			return -1
+		}
+		return 1
+	}
+	if s.minor != o.minor {
+		if s.minor < o.minor {
+			return -1
+		}
+		return 1
+	}
+	if s.patch != o.patch {
+		if s.patch < o.patch {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func coolifyVersionAllowed(version string) bool {
+	v, err := parseCoolifySemver(version)
+	if err != nil {
+		return false
+	}
+	baseline, _ := parseCoolifySemver(coolifyHostingBaseline)
+	return v.major == 4 && v.compare(baseline) >= 0
+}
 
 type hostingConnection struct {
 	URL         string `json:"url"`
@@ -32,9 +89,10 @@ type hostingResource struct {
 }
 
 type coolifyClient struct {
-	connection hostingConnection
-	token      string
-	client     *http.Client
+	connection      hostingConnection
+	token           string
+	client          *http.Client
+	expectedVersion string
 }
 
 type hostingProviderError struct {
@@ -137,8 +195,12 @@ func (c coolifyClient) validate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if version != coolifyHostingVersion {
-		return errors.New("This integration currently targets Coolify " + coolifyHostingVersion + ".")
+	expected := c.expectedVersion
+	if expected == "" {
+		expected = coolifyHostingVersion
+	}
+	if version != expected {
+		return fmt.Errorf("Coolify is running %s, but Haven is approved for %s. Approve or update Coolify on the Updates page.", version, expected)
 	}
 	for _, lookup := range []struct{ path, value, label string }{
 		{"/servers", c.connection.Server, "server"},
@@ -463,8 +525,12 @@ type hostingRecoveryStorage struct {
 }
 
 func (c coolifyClient) recovery(ctx context.Context, site hostingSite) map[string]any {
+	expected := c.expectedVersion
+	if expected == "" {
+		expected = coolifyHostingVersion
+	}
 	data := map[string]any{
-		"website": site.Name, "template": site.Template, "coolifyVersion": coolifyHostingVersion,
+		"website": site.Name, "template": site.Template, "coolifyVersion": expected,
 		"service": site.ServiceID, "project": c.connection.Project, "environment": c.connection.Environment,
 		"backupStatus": "Check the database and storage backup results in Coolify.",
 	}
