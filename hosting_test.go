@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -761,4 +762,137 @@ func TestHostingDirectGuardsCoolifyAutomaticDNS(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHostingStaticComposeEscapesInterpolationAndYAML(t *testing.T) {
+	store, err := LoadStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHosting(store, nil, nil)
+	raw := "  <!doctype html>\r\n<html lang=\"en\">\r\n<script>const msg = `${doneCount} + ${a + b} = $100`;</script>\r\n</html>"
+	if err := h.saveStaticSite("game", raw); err != nil {
+		t.Fatal(err)
+	}
+	compose, err := h.siteCompose(hostingSite{ID: "game", Template: "static-html", PrivatePort: 18080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Configs map[string]struct {
+			Content string `yaml:"content"`
+		} `yaml:"configs"`
+	}
+	if err := yaml.Unmarshal([]byte(compose), &parsed); err != nil {
+		t.Fatalf("generated static compose is not valid YAML: %v\n%s", err, compose)
+	}
+	got := parsed.Configs["homepage"].Content
+	if strings.Contains(got, "\r") {
+		t.Fatalf("expected CRLF to be normalized, got %q", got)
+	}
+	if !strings.Contains(got, "$${doneCount}") || !strings.Contains(got, "$${a + b}") || !strings.Contains(got, "$$100") {
+		t.Fatalf("expected '$' to be escaped for Docker Compose, got %q", got)
+	}
+	unescaped := strings.ReplaceAll(got, "$$", "$")
+	want := "  <!doctype html>\n<html lang=\"en\">\n<script>const msg = `${doneCount} + ${a + b} = $100`;</script>\n</html>\n"
+	if unescaped != want {
+		t.Fatalf("round-trip HTML mismatch:\ngot:  %q\nwant: %q", unescaped, want)
+	}
+}
+
+func TestHostingWaitSiteReadyFailsFastAndLogs(t *testing.T) {
+	origPoll := hostingWaitPoll
+	hostingWaitPoll = 5 * time.Millisecond
+	t.Cleanup(func() { hostingWaitPoll = origPoll })
+
+	site := hostingSite{ID: "site-game", Name: "Game", Template: "static-html", ServiceID: "svc123", PrivatePort: 18080}
+
+	t.Run("fails fast on Coolify failed status", func(t *testing.T) {
+		store, err := LoadStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newHosting(store, nil, nil)
+		j := &Job{}
+		c := coolifyClient{
+			connection: hostingConnection{URL: "http://127.0.0.1:8000"},
+			client: &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+				return 200, coolifyService{
+					UUID: site.ServiceID, Description: site.marker(), Status: "failed",
+					Apps: []coolifyApplication{{UUID: "app123", Name: "web", Status: "failed"}},
+				}
+			})},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		err = h.waitSiteReady(ctx, j, c, site)
+		if err == nil || !strings.Contains(err.Error(), "failed") {
+			t.Fatalf("expected fast failure on failed status, got %v", err)
+		}
+		if !strings.Contains(strings.Join(j.lines, "\n"), "Coolify deployment status: failed") {
+			t.Fatalf("expected Coolify status in job log, got %v", j.lines)
+		}
+	})
+
+	t.Run("fails fast when active service stops", func(t *testing.T) {
+		store, err := LoadStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newHosting(store, nil, nil)
+		j := &Job{}
+		calls := 0
+		c := coolifyClient{
+			connection: hostingConnection{URL: "http://127.0.0.1:8000"},
+			client: &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+				calls++
+				status := "starting"
+				if calls > 1 {
+					status = "exited"
+				}
+				return 200, coolifyService{
+					UUID: site.ServiceID, Description: site.marker(), Status: status,
+					Apps: []coolifyApplication{{UUID: "app123", Name: "web", Status: status}},
+				}
+			})},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		err = h.waitSiteReady(ctx, j, c, site)
+		if err == nil || !strings.Contains(err.Error(), "stopped with status") {
+			t.Fatalf("expected fast failure when service stops after starting, got %v", err)
+		}
+		logs := strings.Join(j.lines, "\n")
+		if !strings.Contains(logs, "Coolify deployment status: starting") || !strings.Contains(logs, "Coolify deployment status: exited") {
+			t.Fatalf("expected status transitions in job log, got %v", j.lines)
+		}
+	})
+
+	t.Run("logs deduplicated service errors and timeout summary", func(t *testing.T) {
+		store, err := LoadStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newHosting(store, nil, nil)
+		j := &Job{}
+		c := coolifyClient{
+			connection: hostingConnection{URL: "http://127.0.0.1:8000"},
+			client: &http.Client{Transport: hostingTestTransport(func(r *http.Request) (int, any) {
+				return 502, map[string]string{"message": "bad gateway"}
+			})},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		err = h.waitSiteReady(ctx, j, c, site)
+		if err == nil || !strings.Contains(err.Error(), "deadline") {
+			t.Fatalf("expected deadline error, got %v", err)
+		}
+		logs := strings.Join(j.lines, "\n")
+		if !strings.Contains(logs, "Waiting for Coolify service svc123") || !strings.Contains(logs, "Deployment timed out") {
+			t.Fatalf("expected diagnostic service error and timeout summary in logs, got %v", j.lines)
+		}
+		if len(j.lines) != 2 {
+			t.Fatalf("expected exactly 2 deduplicated log lines, got %v", j.lines)
+		}
+	})
 }
