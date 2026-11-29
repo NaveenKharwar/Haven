@@ -4,6 +4,8 @@ Each release's notes come from its section here. Add a `## <version>` section be
 
 ## Unreleased
 
+## 0.1.47
+
 - Fixed "invalid request body" error when clicking "Check now" on the Coolify update card.
 
 ## 0.1.46
