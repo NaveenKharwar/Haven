@@ -403,7 +403,7 @@ export const hostingApi = {
   logs: (id: string) => request<{ logs: string }>('GET', `/api/hosting/sites/${q(id)}/logs`),
   external: (id: string) => request('POST', `/api/hosting/sites/${q(id)}/external`, { confirm: true }),
   updateStatus: () => request<CoolifyUpdateStatus>('GET', '/api/hosting/update'),
-  checkUpdate: () => request<CoolifyUpdateStatus>('POST', '/api/hosting/update/check'),
+  checkUpdate: () => request<CoolifyUpdateStatus>('POST', '/api/hosting/update/check', {}),
   applyUpdate: (target: string) => request<HostingJob>('POST', '/api/hosting/update/apply', { confirm: true, target }),
 }
 
