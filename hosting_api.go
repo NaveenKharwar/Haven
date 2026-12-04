@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -564,10 +565,37 @@ func (h *Hosting) run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
+	connectorTicker := time.NewTicker(30 * time.Second)
+	defer connectorTicker.Stop()
+	var lastConnectorError string
+	recoverConnector := func() {
+		if !h.op.TryLock() {
+			return
+		}
+		defer h.op.Unlock()
+		checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		err := h.recoverExtraConnectorNetwork(checkCtx)
+		message := ""
+		if err != nil {
+			message = err.Error()
+		}
+		if message != lastConnectorError {
+			if message != "" {
+				log.Printf("Hosting connector network: %s", message)
+			} else if lastConnectorError != "" {
+				log.Print("Hosting connector network: attachment recovered")
+			}
+			lastConnectorError = message
+		}
+	}
+	recoverConnector()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-connectorTicker.C:
+			recoverConnector()
 		case <-ticker.C:
 			if h.op.TryLock() {
 				checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)

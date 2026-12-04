@@ -392,8 +392,13 @@ type hostingDockerContainer struct {
 			HostIP   string `json:"HostIp"`
 			HostPort string `json:"HostPort"`
 		} `json:"Ports"`
-		Networks map[string]struct{ NetworkID string } `json:"Networks"`
+		Networks map[string]hostingDockerNetwork `json:"Networks"`
 	} `json:"NetworkSettings"`
+}
+
+type hostingDockerNetwork struct {
+	NetworkID string `json:"NetworkID"`
+	IPAddress string `json:"IPAddress"`
 }
 
 func (h *Hosting) inspectContainer(ctx context.Context, name string) (hostingDockerContainer, error) {
@@ -515,7 +520,7 @@ func (h *Hosting) ensureConnector(ctx context.Context, id, token string) error {
 		if err != nil {
 			return errors.New("Couldn't start the dedicated cloudflared connector.")
 		}
-		return nil
+		return h.reconcileExtraConnectorNetwork(ctx, id)
 	}
 	_, err = h.docker.run(ctx, "run", "-d", "--name", hostingConnectorName, "--restart", "unless-stopped",
 		"--network", "bridge", "--user", "65532:65532", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -524,7 +529,7 @@ func (h *Hosting) ensureConnector(ctx context.Context, id, token string) error {
 	if err != nil {
 		return errors.New("Couldn't create cloudflared. Check Docker registry access and the connector in Docker.")
 	}
-	return nil
+	return h.reconcileExtraConnectorNetwork(ctx, id)
 }
 
 func (h *Hosting) connectorNetwork(ctx context.Context, id, network string, attach bool) error {
