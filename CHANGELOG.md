@@ -4,6 +4,8 @@ Each release's notes come from its section here. Add a `## <version>` section be
 
 ## Unreleased
 
+## 0.1.48
+
 - Hosting can keep its tunnel connector attached to an operator-managed private Docker network at a fixed address, including after container recreation, when explicitly configured.
 
 ## 0.1.47
